@@ -1,0 +1,11 @@
+{
+  "name": "RBB MoveTrainer",
+  "short_name": "MoveTrainer",
+  "description": "Learn and review your opening repertoire",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#f3f4f6",
+  "theme_color": "#1b3760",
+  "icons": [{ "src": "icon.png", "sizes": "256x256", "type": "image/png", "purpose": "any" }]
+}

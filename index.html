@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1b3760">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="MoveTrainer">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/png" href="icon.png">
+<link rel="apple-touch-icon" href="icon.png">
+<title>RBB MoveTrainer</title>
+<style>
+  html, body { margin: 0; height: 100%; font: 15px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: #f3f4f6; color: #1f2733; }
+  body { display: flex; align-items: center; justify-content: center; padding: 20px; box-sizing: border-box; }
+  .card { background: #fff; border-radius: 14px; box-shadow: 0 6px 24px rgba(0,0,0,.12); padding: 24px 22px; max-width: 420px; width: 100%; }
+  h1 { font-size: 20px; margin: 10px 0 6px; }
+  .logo { width: 56px; height: 56px; }
+  p { color: #5b6573; line-height: 1.45; margin: 8px 0; }
+  input { width: 100%; box-sizing: border-box; font: 15px monospace; padding: 11px 12px; border: 1px solid #c4c9d1; border-radius: 8px; margin: 10px 0; }
+  button { width: 100%; font: 600 16px system-ui, sans-serif; padding: 12px; border: none; border-radius: 8px; background: #2563b0; color: #fff; }
+  button:disabled { opacity: .6; }
+  .bar { height: 10px; background: #e5e8ec; border-radius: 5px; overflow: hidden; margin: 14px 0 6px; }
+  .bar > div { height: 100%; width: 0; background: linear-gradient(90deg, #39a85a, #2e9b48); transition: width .2s; }
+  .err { color: #c0392b; }
+  .hide { display: none; }
+  small { color: #8a93a0; }
+  @media (prefers-color-scheme: dark) { html, body { background: #111418; color: #e6e9ee; } .card { background: #1b1f26; } p { color: #a4adba; } input { background: #12151a; color: #e6e9ee; border-color: #3a414c; } .bar { background: #2e343e; } }
+</style>
+</head>
+<body>
+  <div class="card">
+    <img class="logo" src="icon.png" alt="">
+    <h1>RBB MoveTrainer</h1>
+    <div id="setup" class="hide">
+      <p>Enter your <b>sync key</b> (the GitHub key from the PC program, Settings → Sync). It loads the program and keeps your courses and progress in sync with the PC.</p>
+      <input id="key" type="password" placeholder="github_pat_…" autocomplete="off">
+      <button id="go">Start</button>
+      <p><small>The key stays on this phone.</small></p>
+    </div>
+    <div id="busy" class="hide">
+      <p id="msg">Loading…</p>
+      <div class="bar"><div id="fill"></div></div>
+    </div>
+    <p id="err" class="err hide"></p>
+  </div>
+<script>
+'use strict';
+// Loads the program files from the private GitHub repository (latest release) into the browser cache;
+// sw.js serves them from there, also offline. Data (courses, progress) lives in this browser and is
+// synced with the PC through the sync repository (js/sync.js of the program).
+const CODE_REPO = 'rbtoebs/rbb-movetrainer';
+const SYNC_REPO = 'rbtoebs/rbb-movetrainer-sync';
+const API = localStorage.getItem('oc-mobile-api') || 'https://api.github.com';   // (a test server can be set here)
+const $ = s => document.querySelector(s);
+const show = id => ['setup', 'busy'].forEach(x => $('#' + x).classList.toggle('hide', x !== id));
+const fail = m => { $('#err').textContent = m; $('#err').classList.remove('hide'); };
+const cfg = () => { try { return JSON.parse(localStorage.getItem('oc-sync')) || {}; } catch (e) { return {}; } };
+const TYPES = { html: 'text/html; charset=utf-8', js: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8', png: 'image/png', svg: 'image/svg+xml', json: 'application/json' };
+
+async function gh(path, accept, ms) {
+  const ctl = new AbortController(), t = ms ? setTimeout(() => ctl.abort(), ms) : 0;
+  try {
+    const r = await fetch(API + path, { cache: 'no-store', signal: ctl.signal, headers: { Authorization: 'Bearer ' + cfg().token, Accept: accept || 'application/vnd.github+json' } });
+    if (!r.ok) throw Object.assign(new Error(r.status === 401 ? 'The key is not valid (or has expired).' : r.status === 404 ? 'The key has no access to the program (it needs read access to ' + CODE_REPO + ').' : 'GitHub answered ' + r.status + '.'), { status: r.status });
+    return accept ? r : r.json();
+  } finally { clearTimeout(t); }
+}
+async function latestTag(ms) { return (await gh(`/repos/${CODE_REPO}/releases/latest`, null, ms)).tag_name; }
+async function install(tag) {
+  show('busy'); $('#msg').textContent = 'Loading version ' + tag.replace(/^v/, '') + '…';
+  let ref = (await gh(`/repos/${CODE_REPO}/git/ref/tags/${tag}`)).object;
+  if (ref.type === 'tag') ref = (await gh(`/repos/${CODE_REPO}/git/tags/${ref.sha}`)).object;
+  const commit = await gh(`/repos/${CODE_REPO}/git/commits/${ref.sha}`);
+  const tree = await gh(`/repos/${CODE_REPO}/git/trees/${commit.tree.sha}?recursive=1`);
+  const files = tree.tree.filter(f => f.type === 'blob' && (/^(index\.html|icon\.png)$/.test(f.path) || /^(css|js)\/[^/]+\.(css|js)$/.test(f.path)));
+  if (!files.some(f => f.path === 'index.html')) throw new Error('The program package is not complete.');
+  const name = 'rbb-app-' + tag, cache = await caches.open(name);
+  const base = new URL('app/', location.href).href;
+  let done = 0;
+  for (const f of files) {
+    const res = await gh(`/repos/${CODE_REPO}/git/blobs/${f.sha}`, 'application/vnd.github.raw');
+    let body = await res.arrayBuffer();
+    if (f.path === 'index.html') {
+      // phone version: learn & review only; web-app manifest of this page
+      body = new TextDecoder().decode(body)
+        .replace('<head>', '<head>\n<meta name="theme-color" content="#1b3760"><meta name="apple-mobile-web-app-capable" content="yes"><link rel="manifest" href="../manifest.webmanifest"><link rel="apple-touch-icon" href="../icon.png">')
+        .replace('width=device-width, initial-scale=1', 'width=device-width, initial-scale=1, viewport-fit=cover')
+        .replace('<script', '<script>window.RBB_MOBILE = true;<\/script>\n  <script');
+    }
+    await cache.put(base + f.path, new Response(body, { headers: { 'Content-Type': TYPES[f.path.split('.').pop()] || 'application/octet-stream' } }));
+    done++; $('#fill').style.width = (done / files.length * 100).toFixed(0) + '%';
+  }
+  for (const k of await caches.keys()) if (k.startsWith('rbb-app-') && k !== name) await caches.delete(k);
+  localStorage.setItem('oc-mobile-tag', tag);
+}
+const openApp = () => location.replace('app/index.html');
+async function start() {
+  if (!('serviceWorker' in navigator) || !window.caches) { fail('This browser cannot run the program offline. Please use Chrome, Edge or Safari.'); return; }
+  try { await navigator.serviceWorker.register('sw.js'); await navigator.serviceWorker.ready; } catch (e) { fail('Could not start: ' + e.message); return; }
+  if (!cfg().token) { show('setup'); return; }
+  const have = localStorage.getItem('oc-mobile-tag') && await caches.match(new URL('app/index.html', location.href).href);
+  try {
+    show('busy'); $('#msg').textContent = 'Checking for a new version…';
+    const tag = await latestTag(have ? 4000 : 0);
+    if (!have || tag !== localStorage.getItem('oc-mobile-tag')) await install(tag);
+    openApp();
+  } catch (e) {
+    if (have) { openApp(); return; }   // offline or GitHub not reachable: use the stored version
+    show('setup'); fail(e.name === 'AbortError' ? 'No connection.' : e.message);
+  }
+}
+$('#go').onclick = async () => {
+  const k = $('#key').value.trim();
+  if (!k) return;
+  $('#err').classList.add('hide');
+  localStorage.setItem('oc-sync', JSON.stringify(Object.assign(cfg(), { token: k, repo: cfg().repo || SYNC_REPO, auto: true })));
+  start();
+};
+$('#key').onkeydown = e => { if (e.key === 'Enter') $('#go').click(); };
+start();
+</script>
+</body>
+</html>
